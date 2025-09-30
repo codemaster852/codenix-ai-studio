@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Nix 1.5 - Adaptive AI Assistant</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        /* Custom Styles and Scrollbar Styling */
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        .chat-container::-webkit-scrollbar,
+        #command-suggestions::-webkit-scrollbar {
+            width: 8px;
+        }
+        .chat-container::-webkit-scrollbar-track,
+        #command-suggestions::-webkit-scrollbar-track {
+            background: #1f2937; /* bg-gray-800 */
+        }
+        .chat-container::-webkit-scrollbar-thumb,
+        #command-suggestions::-webkit-scrollbar-thumb {
+            background: #4b5563; /* bg-gray-600 */
+            border-radius: 4px;
+        }
+        .chat-container::-webkit-scrollbar-thumb:hover,
+        #command-suggestions::-webkit-scrollbar-thumb:hover {
+            background: #6b7280; /* bg-gray-500 */
+        }
+        .message {
+            white-space: pre-wrap;
+        }
+        .loading-dot {
+            animation: bounce 1.4s infinite ease-in-out both;
+        }
+        .loading-dot:nth-child(1) { animation-delay: -0.32s; }
+        .loading-dot:nth-child(2) { animation-delay: -0.16s; }
+        @keyframes bounce {
+            0%, 80%, 100% { transform: scale(0); }
+            40% { transform: scale(1.0); }
+        }
+        .ai-message a, .user-message a {
+            color: #60a5fa; /* Blue-400 */
+            text-decoration: underline;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white min-h-screen flex items-center justify-center p-4">
+
+    <!-- Main Chat Interface -->
+    <div class="w-full max-w-4xl h-[90vh] bg-gray-800 rounded-3xl shadow-2xl flex flex-col border border-gray-700">
+
+        <!-- Header -->
+        <header class="p-4 border-b border-gray-700 flex justify-between items-center rounded-t-3xl bg-gray-700/50">
+            <h1 class="text-xl font-bold text-cyan-400">Nix 1.5</h1>
+            <span id="status-indicator" class="text-sm font-medium px-3 py-1 rounded-full shadow-inner transition-colors duration-300">
+                Checking Status...
+            </span>
+        </header>
+
+        <!-- Chat History Container -->
+        <main id="chat-container" class="flex-1 overflow-y-auto p-4 space-y-4 chat-container">
+            <!-- Initial welcome and messages will be appended here -->
+        </main>
+
+        <!-- Input Area and Clear Button -->
+        <footer class="p-4 border-t border-gray-700 bg-gray-800/70">
+            <form id="question-form" class="flex items-center space-x-3">
+                <input
+                    type="text"
+                    id="question-input"
+                    placeholder="Ask a question..."
+                    class="flex-1 p-3 rounded-xl bg-gray-700 border border-gray-600 focus:ring-2 focus:ring-cyan-500 focus:border-cyan-500 text-white transition-all duration-200"
+                    autocomplete="off"
+                >
+                <button
+                    type="submit"
+                    id="send-button"
+                    class="bg-cyan-600 hover:bg-cyan-500 text-white font-semibold py-3 px-6 rounded-xl transition-colors duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center shadow-lg hover:shadow-cyan-500/50"
+                >
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" class="w-5 h-5 -rotate-45 translate-x-0.5">
+                        <path d="M3.478 2.405a.75.75 0 0 0-.926.94l2.432 7.905H13.5a.75.75 0 0 1 0 1.5H4.984l-2.432 7.905a.75.75 0 0 0 .926.94 60.519 60.519 0 0 0 18.445-8.986.75.75 0 0 0 0-1.218A60.517 60.517 0 0 0 3.478 2.405Z" />
+                    </svg>
+                </button>
+            </form>
+            <div class="flex justify-between items-center mt-2">
+                <div id="error-message" class="text-red-400 text-sm hidden"></div>
+                <button id="clear-history-button" class="text-xs text-gray-400 hover:text-red-400 transition-colors duration-200 p-1 rounded">
+                    Clear Chat & Cache
+                </button>
+            </div>
+        </footer>
+    </div>
+
+    <!-- JavaScript for Adaptive Chat Logic -->
+    <script>
+        const API_URL = 'https://cloud.activepieces.com/api/v1/webhooks/WR43cDYER0O9TiHq8exAH/sync';
+        const QA_CACHE_KEY = 'nix15_qa_cache';
+        const CHAT_HISTORY_KEY = 'nix15_chat_history';
+
+        const form = document.getElementById('question-form');
+        const questionInput = document.getElementById('question-input');
+        const chatContainer = document.getElementById('chat-container');
+        const sendButton = document.getElementById('send-button');
+        const errorMessageDiv = document.getElementById('error-message');
+        const statusIndicator = document.getElementById('status-indicator');
+        const clearHistoryButton = document.getElementById('clear-history-button');
+
+        let isOnline = true; // Assume online initially
+        let chatHistory = [];
+
+        // --- Local Storage Management ---
+
+        function loadCache() {
+            try {
+                return JSON.parse(localStorage.getItem(QA_CACHE_KEY) || '{}');
+            } catch (e) {
+                console.error("Error loading cache:", e);
+                return {};
+            }
+        }
+
+        function saveCache(question, response) {
+            const cache = loadCache();
+            cache[question.trim().toLowerCase()] = response;
+            try {
+                localStorage.setItem(QA_CACHE_KEY, JSON.stringify(cache));
+            } catch (e) {
+                console.error("Error saving cache:", e);
+            }
+        }
+        
+        function saveChatHistory() {
+            try {
+                localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(chatHistory));
+            } catch (e) {
+                console.error("Error saving chat history:", e);
+            }
+        }
+        
+        function loadChatHistory() {
+            try {
+                const storedHistory = JSON.parse(localStorage.getItem(CHAT_HISTORY_KEY) || '[]');
+                if (storedHistory.length > 0) {
+                    chatHistory = storedHistory;
+                    chatHistory.forEach(msg => {
+                        addMessage(msg.sender, msg.options, false); // Render but don't re-save
+                    });
+                } else {
+                    addInitialMessage();
+                }
+            } catch (e) {
+                console.error("Error loading chat history:", e);
+                addInitialMessage();
+            }
+        }
+
+        function clearAllData() {
+            // Use a custom modal instead of alert/confirm
+            if (window.confirm("Are you sure you want to clear all chat history and cached Q&A data?")) {
+                localStorage.removeItem(QA_CACHE_KEY);
+                localStorage.removeItem(CHAT_HISTORY_KEY);
+                chatHistory = [];
+                chatContainer.innerHTML = '';
+                addInitialMessage();
+                errorMessageDiv.textContent = "Cache and chat history cleared successfully!";
+                errorMessageDiv.classList.remove('hidden');
+                setTimeout(() => errorMessageDiv.classList.add('hidden'), 3000);
+            }
+        }
+
+
+        // --- Network Status UI ---
+
+        function updateStatusIndicator() {
+            if (isOnline) {
+                statusIndicator.textContent = '🟢 Online (Real-Time AI)';
+                statusIndicator.className = 'text-sm font-medium text-green-400 bg-green-400/20 px-3 py-1 rounded-full shadow-inner transition-colors duration-300';
+            } else {
+                statusIndicator.textContent = '🔴 Offline (Simulation Mode)';
+                statusIndicator.className = 'text-sm font-medium text-red-400 bg-red-400/20 px-3 py-1 rounded-full shadow-inner transition-colors duration-300';
+            }
+        }
+
+        // --- Offline Simulation ---
+
+        function getOfflineResponse(query) {
+            const q = query.toLowerCase().trim();
+            let message = "I am currently running in **Offline Simulation Mode**. Since your question isn't in my local cache, I can only provide a general response. Please check your network connection for full AI capabilities!";
+
+            if (q.includes('hello') || q.includes('hi') || q.includes('hey')) {
+                message = "Hello there! I'm operating locally right now, providing you with a seamless chat experience even without a server connection. How can I assist you with cached info?";
+            } else if (q.includes('name') || q.includes('who are you')) {
+                message = "I am Nix 1.5, your adaptive AI assistant. I'm currently running on local power!";
+            } else if (q.includes('sort') && q.includes('javascript')) {
+                message = "**[Simulated]** To sort an array in JavaScript, use the `array.sort()` method. Remember it sorts alphabetically by default, so use a comparison function for numbers: `[10, 1].sort((a, b) => a - b)`."
+            }
+            
+            return { message: message };
+        }
+
+
+        // --- Message Rendering ---
+
+        function simpleMarkdownToHtml(text) {
+            let html = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+            html = html.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>'); // **Bold**
+            html = html.replace(/\n/g, '<br>'); // Newlines
+            return html;
+        }
+
+        function addMessage(sender, options, shouldSave = true) {
+            const isAI = sender === 'ai';
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `flex ${isAI ? 'justify-start' : 'justify-end'}`;
+
+            const contentBlock = document.createElement('div');
+            contentBlock.className = `max-w-xl p-4 rounded-xl shadow-md text-sm transition-all duration-300 ${
+                isAI ? 'bg-gray-700 ai-message' : 'bg-cyan-600 user-message'
+            }`;
+
+            if (options.isError) {
+                contentBlock.classList.remove('bg-gray-700', 'bg-cyan-600');
+                contentBlock.classList.add('bg-red-900/50', 'text-red-200');
+            }
+
+            let htmlContent = options.isCached ? '<p class="text-xs font-bold text-yellow-400 mb-1 border-b border-yellow-700/50 pb-1">⚡ CACHED (Instant Offline Response)</p>' : '';
+            htmlContent += options.isSimulated ? '<p class="text-xs font-bold text-red-400 mb-1 border-b border-red-700/50 pb-1">⚫ OFFLINE (Local Simulation)</p>' : '';
+            
+            if (options.message) {
+                htmlContent += isAI ? simpleMarkdownToHtml(options.message) : options.message;
+            }
+
+            // Handle rich media links (if they exist in a real response)
+            if (options.imageUrl) htmlContent += `<br><a href="${options.imageUrl}" target="_blank" class="text-blue-400 underline">View Image</a>`;
+            // Add other media types (videoUrl, audioUrl, qrCodeUrl, etc.) here if needed
+
+            contentBlock.innerHTML = htmlContent;
+            messageDiv.appendChild(contentBlock);
+            chatContainer.appendChild(messageDiv);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+
+            if (shouldSave) {
+                chatHistory.push({ sender, options });
+                saveChatHistory();
+            }
+        }
+
+        function addLoadingIndicator() {
+            const loadingDiv = document.createElement('div');
+            loadingDiv.id = 'loading-indicator';
+            loadingDiv.className = 'flex justify-start';
+            loadingDiv.innerHTML = `
+                <div class="p-4 rounded-xl bg-gray-700 shadow-md flex items-center space-x-1">
+                    <div class="loading-dot w-2 h-2 bg-cyan-400 rounded-full"></div>
+                    <div class="loading-dot w-2 h-2 bg-cyan-400 rounded-full"></div>
+                    <div class="loading-dot w-2 h-2 bg-cyan-400 rounded-full"></div>
+                </div>
+            `;
+            chatContainer.appendChild(loadingDiv);
+            chatContainer.scrollTop = chatContainer.scrollHeight;
+            return loadingDiv;
+        }
+
+        function removeLoadingIndicator() {
+            const loadingIndicator = document.getElementById('loading-indicator');
+            if (loadingIndicator) {
+                loadingIndicator.remove();
+            }
+        }
+
+        function addInitialMessage() {
+             chatContainer.innerHTML = `
+                <div class="flex justify-start">
+                    <div class="max-w-xl p-4 rounded-xl bg-gray-700 shadow-md ai-message text-sm">
+                        <p class="font-bold text-lg mb-2 text-cyan-400">Welcome to Nix 1.5!</p>
+                        <p>I will try to connect to the ActivePieces AI server. If the connection fails, I'll switch to **Offline Simulation Mode** and use locally **Cached** answers for a smooth experience.</p>
+                        <p class="mt-2 text-gray-400">Ask a question to begin!</p>
+                    </div>
+                </div>
+            `;
+        }
+
+
+        // --- Core Chat Submission Logic ---
+
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const question = questionInput.value.trim();
+            if (!question) return;
+
+            // 1. Setup UI
+            errorMessageDiv.classList.add('hidden');
+            addMessage('user', { message: question });
+            questionInput.value = '';
+            questionInput.disabled = true;
+            sendButton.disabled = true;
+            const loadingIndicator = addLoadingIndicator();
+
+            try {
+                const normalizedQuestion = question.toLowerCase().trim();
+                const cache = loadCache();
+
+                // --- PRIORITY 1: CHECK LOCAL CACHE ---
+                if (cache[normalizedQuestion]) {
+                    removeLoadingIndicator();
+                    const cachedResponse = cache[normalizedQuestion];
+                    addMessage('ai', { ...cachedResponse, isCached: true });
+                    isOnline = window.navigator.onLine; // Update online status based on browser state
+                    updateStatusIndicator();
+                    return;
+                }
+
+                // --- PRIORITY 2: ONLINE API CALL ---
+                
+                // Set a timeout for the fetch request (e.g., 10 seconds)
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 10000); // 10s timeout
+
+                try {
+                    const res = await fetch(API_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ question: question }),
+                        signal: controller.signal // Apply timeout signal
+                    });
+                    clearTimeout(timeoutId);
+
+                    if (!res.ok) {
+                        const errorText = await res.text();
+                        // Treat non-200 responses as a network failure for fallback
+                        throw new Error(`Server error: ${res.status}. ${errorText}`);
+                    }
+
+                    const responseText = await res.text();
+                    let options = {};
+
+                    try {
+                        const data = JSON.parse(responseText);
+                        options = {
+                            message: data.answer || null,
+                            imageUrl: data.image || null,
+                            // Include other media types if needed (videoUrl, audioUrl, etc.)
+                        };
+                    } catch (jsonError) {
+                        options = { message: responseText };
+                    }
+
+                    removeLoadingIndicator();
+                    
+                    if (options.message || options.imageUrl) {
+                        addMessage('ai', options);
+                        saveCache(question, options); // Cache the successful response
+                        isOnline = true; // Confirmed online by successful API call
+                    } else {
+                        addMessage('ai', { message: "Sorry, I received an empty response from the AI server.", isError: true });
+                        isOnline = true; // Still consider it online, but the response was poor
+                    }
+
+                } catch (fetchError) {
+                    clearTimeout(timeoutId);
+
+                    // --- PRIORITY 3: OFFLINE SIMULATION FALLBACK ---
+                    console.error("API Call Failed. Falling back to offline simulation:", fetchError);
+                    
+                    removeLoadingIndicator();
+                    isOnline = false; // Set to offline mode
+                    
+                    const options = getOfflineResponse(question);
+                    addMessage('ai', { ...options, isSimulated: true });
+                }
+
+            } catch (error) {
+                // This catches errors outside the fetch block, like JSON parsing issues.
+                removeLoadingIndicator();
+                addMessage('ai', { message: `Fatal Error: ${error.message}`, isError: true });
+
+            } finally {
+                // Final UI state update
+                updateStatusIndicator();
+                sendButton.disabled = false;
+                questionInput.disabled = false;
+                questionInput.focus();
+            }
+        });
+        
+        // --- Initialization ---
+        window.onload = function() {
+            // Initial network status check
+            isOnline = window.navigator.onLine; 
+            updateStatusIndicator();
+            loadChatHistory();
+            
+            clearHistoryButton.addEventListener('click', clearAllData);
+            
+            // Listen for browser's online/offline events
+            window.addEventListener('online', () => { isOnline = true; updateStatusIndicator(); });
+            window.addEventListener('offline', () => { isOnline = false; updateStatusIndicator(); });
+        };
+    </script>
+</body>
+</html>
